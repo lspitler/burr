@@ -18,7 +18,7 @@ from __future__ import annotations
 import math
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, field_validator, model_validator
 
 from burr.task_source.flats.products import (
     FlatSequenceKey,
@@ -74,6 +74,30 @@ class FlatPairPlan(BaseModel):
     def key(self) -> FlatSequenceKey:
         return FlatSequenceKey(self.camera, self.filter)
 
+class SunAltitudeCurveConfig(BaseModel):
+    reference_altitude_deg: float = Field(ge=-90, le=90)
+    valid_altitude_deg: tuple[float, float]
+    slope_log2_per_deg: PositiveFloat
+    reference_count_rate_adu_s: dict[str, dict[str, PositiveFloat]]
+
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def _valid_altitude_range(self) -> SunAltitudeCurveConfig:
+        lower, upper = self.valid_altitude_deg
+        if not -90 <= lower < upper <= 90:
+            raise ValueError("valid_altitude_deg must be increasing withtin [-90,90]")
+        if not lower<= self.reference_altitude_deg <=upper:
+            raise ValueError("reference_altitude_deg must be inside valid_altitude_deg")
+        return self
+
+class SunAltitudeModelConfig(BaseModel):
+    dawn: SunAltitudeCurveConfig
+    dusk: SunAltitudeCurveConfig
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
 
 class FlatPlanConfig(BaseModel):
     """Explicit list of camera/filter pairs to collect flats for."""
@@ -121,6 +145,8 @@ class FlatPlanConfig(BaseModel):
         default=None,
         description="Effective wavelength per planned filter (nm); required for per_filter",
     )
+
+    sun_altitude_model: SunAltitudeModelConfig | None = None
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -187,6 +213,22 @@ class FlatPlanConfig(BaseModel):
                 _check_throughput_covers_plan(getattr(self, name), self.pairs, name)
         if self.filter_sequencing == "per_filter":
             self._check_phase_order_table()
+
+        if self.sun_altitude_model is not None:
+            planned: dict[str, set[str]] = {}
+            for pair in self.pairs:
+                planned.setdefault(pair.camera, set()).add(pair.filter)
+
+            for twilight in ("dawn", "dusk"):
+                curve = getattr(self.sun_altitude_model, twilight)
+                configured = {
+                    camera: set(filters)
+                    for camera, filters in
+                    curve.reference_count_rate_adu_s.items()
+                }
+                if configured != planned:
+                    raise ValueError(f"sun_alitude_model. {twilight}.reference_count_rate_adu_s must list every planned camera/filter pair exactly")
+
         return self
 
     def _check_phase_order_table(self) -> None:
