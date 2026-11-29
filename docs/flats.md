@@ -434,3 +434,26 @@ blue. Don't build a colour assumption in; measure.)
 
 - Time-splitting one camera's filters into separate windows within a twilight.
 - Per-filter count targets (all pairs share `min_counts`/`max_counts`).
+
+## Proposed Sun-altitude exposure model
+
+Burr should predict the first exposure for each camera/filter pair from the Sun's altitude, then use recent frames to correct that prediction. This gives Burr a starting estimate before it has a usable frames and lets it account for the changing sky between exposures.
+
+For each twilight direction, fit:
+
+log2(count_rate) = pair_intercept + twilight_slope x (sun_altitude - reference_altitude)
+
+- count_rate is the bias_subbed, sigma clipped central mean divided by exposure time, in ADU/s
+- pair_intercept is the log2 count rate at reference alt for that camera/filter pair. Fit seperate intercepts for dawn and dusk.
+- twilight_slope is the change in log2 count rate per degree of solar alt, Start with one shared slope across pairs at dawn and another at dusk. Both slopes are expected to be posiutive because the sky generally brightens at higher sun alt.
+- reference_altitude is a fixed value near the centre of the fitted alt range, record alt range over which each twilight fit was validated.
+
+### predicting corrective exposures
+
+Evaluate the model at the expected exposure midpoint, convert the predicted log2 rate to ADU/s and divide the target signal by that rate. If burrs target is expressed in raw ADU, subtract the camera's bias pedestal from it before computing the exposure. Apply the existing minimum and maximum exposure limits.
+
+Once a pair has a recent, valid measurement from the same twilight, use its measured-to-predicted rate ratio to adjust the next predicition for that pair, letting an individual night be brighter or darker that the fitted baseline while keeping the sun alt trend. Use this prediction in place of the fixed sky doubling correction when the model applies. Fall back to burrs exisiting exposure logic if the pair lacks coefficients or the Sun is outside the valid range.
+
+### fitting and checking the model
+
+Fit dawn and dusk seperately using Huntsman FITS DATE-OBS, EXPTIME and cam/filter identities. Use frames with measureable signal in the detectors linear range. A frame can still inform the fit if it missed Burr's target count window. Exclude saturated, near bias and periods affected by cloudy/unstable conditions. Report first frame count error, time to first accepted flat, accepted frames per pair, check dawn and dusk seperately, look for filters/cams whose residuas consistently worsen with altitude
