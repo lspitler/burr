@@ -288,6 +288,14 @@ class FlatFieldManager:
             raise ValueError(
                 "twilight_flats.plan needs SensorKit mode (a raw_data_root to read frames from)"
             )
+
+        if self.plan is not None and self.plan.sun_altitude_model is not None:
+            for camera, pedestal in self.plan.sun_altitude_model.bias_pedestal_adu.items():
+                if pedestal >= self.target_counts:
+                    raise ValueError(
+                        f"Flat target counts must exceed the bias pedestal for {camera}"
+                    )
+        
         self._planned: dict[FlatSequenceKey, FlatPairPlan] = (
             self.plan.by_key() if self.plan else {}
         )
@@ -1214,7 +1222,7 @@ class FlatFieldManager:
             from astropy.time import Time
 
             sun_altitude_deg = float(
-                _sun_altitudes_at_times(self.run.config.sits, Time(now))
+                _sun_altitudes_at_times(self.run.config.site, Time(now))
             )
 
         entries = [

@@ -221,6 +221,16 @@ class FlatPlanConfig(BaseModel):
             for pair in self.pairs:
                 planned.setdefault(pair.camera, set()).add(pair.filter)
 
+            pedestals = self.sun_altitude_model.bias_pedestal_adu
+            if set(pedestals) != set(planned):
+                raise ValueError(
+                    "sun_altitude_model.bias_pedestal_adu must list every planned camera exactly"
+                )
+            if any(not math.isfinite(value) or value < 0 for value in pedestals.values()):
+                raise ValueError(
+                    "sun_altitude_model.bias_pedestal_adu must contain finite, nonnegative values"
+                )
+            
             for twilight in ("dawn", "dusk"):
                 curve = getattr(self.sun_altitude_model, twilight)
                 configured = {
