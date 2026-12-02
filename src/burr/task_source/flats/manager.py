@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import List  # retained for generate_twilight_periods signature
 
 import numpy as np
+import math
 from astropy.io import fits
 from astropy.stats import sigma_clipped_stats
 from loguru import logger
@@ -1107,8 +1108,37 @@ class FlatFieldManager:
         _, source_key, record = max(seeds, key=lambda item: item[0])
         return source_key, record
 
+    def _sun_altitude_initial_exposure(
+            self, key: FlatSequenceKey, now: datetime, sun_altitude_deg: float | None
+    ) -> float | None:
+        if self.plan is None or self.plan.sun_altitude_model is None:
+            return None
+        if sun_altitude_deg is None or key.filter is None:
+            return None
+        model = self.plan.sun_altitude_model
+        curve = model.dawn if self._is_dawn(now) else model.dusk
+        lower, upper = curve.valid_altitude_deg
+        if not lower <= sun_altitude_deg <= upper:
+            return None
+        target_signal = self.target_counts - model.bias_pedestal_adu[key.camera]
+        if target_signal <= 0:
+            raise ValueError(
+                f"Flat target counts must exceed the bias pedestal for {key.camera}"
+            )
+
+        reference_rate = curve.reference_count_rate_adu_s[key.camera][key.filter]
+        log2_exposure = (
+            math.log2(target_signal)
+            -math.log2(reference_rate)
+            -curve.slope_log2_per_deg
+            * (sun_altitude_deg - curve.reference_altitude_deg)
+        )
+        if log2_exposure >= math.log2(self.maximum_exposure):
+            return self.maximum_exposure
+        return self._clip_exposure(2.0 ** log2_exposure)
+        
     def _pair_exposure(
-        self, key: FlatSequenceKey, *, now: datetime | None = None
+        self, key: FlatSequenceKey, *, now: datetime | None = None, sun_altitude_deg: float | None = None,
     ) -> float:
         """Return the best exposure estimate for a planned pair"""
         if now is None:
@@ -1126,6 +1156,11 @@ class FlatFieldManager:
                 own_record.timestamp,
                 now=now,
             )
+
+        predicted = self._sun_altitude_initial_exposure(key, now, sun_altitude_deg)
+        if predicted is not None:
+            return predicted
+        
         throughput = self._throughput(now)
 
         # without relative filter data use reference start
@@ -1174,12 +1209,22 @@ class FlatFieldManager:
         else:
             ordered_pairs = self._ordered_remaining_pairs(now)
 
+        sun_altitude_deg = None
+        if self.plan.sun_altitude_model is not None and ordered_pairs:
+            from astropy.time import Time
+
+            sun_altitude_deg = float(
+                _sun_altitudes_at_times(self.run.config.sits, Time(now))
+            )
+
         entries = [
             {
                 "camera": key.camera,
                 "instrument": self._planned[key].instrument,
                 "filter": key.filter,
-                "exposure_seconds": self._pair_exposure(key, now=now),
+                "exposure_seconds": self._pair_exposure(
+                    key, now=now, sun_altitude_deg=sun_altitude_deg
+                ),
             }
             for key in ordered_pairs
         ]
@@ -1564,18 +1609,24 @@ class FlatFieldManager:
         return saturation_percentage, threshold
 
 
-def _sun_altitudes(site, start: datetime, end: datetime, step_seconds: float = 10.0):
-    """Sun altitude (deg) sampled every ``step_seconds`` over ``[start, end]``: (times, altitudes)."""
+def _sun_altitudes_at_times(site,times):
     from astropy.coordinates import AltAz, EarthLocation, get_sun
-    from astropy.time import Time
     import astropy.units as u
 
     location = EarthLocation(
-        lat=site.latitude * u.deg, lon=site.longitude * u.deg, height=(site.altitude_km or 0) * u.km
+        lat = site.latitude * u.deg, lon=site.longitude * u.deg,
+        height=(site.altitude_km or 0) * u.m * 1000
     )
-    span = max((end - start).total_seconds(), 0.0)
-    times = Time(start) + np.linspace(0, span, max(int(span // step_seconds), 1) + 1) * u.s
-    return times, get_sun(times).transform_to(AltAz(obstime=times, location=location)).alt.deg
+    return get_sun(times).transform_to(AltAz(obstime=times, location=location)).alt.deg
+
+def _sun_altitudes(site, start: datetime, end: datetime, step_seconds: float = 10.0):
+    """Sun altitude (deg) sampled every ``step_seconds`` over ``[start, end]``: (times, altitudes)."""
+    from astropy.time import Time
+    import astropy.units as u
+
+    span = max((end-start).total_seconds(), 0.0)
+    times = Time(start) + np.linspace(0, span, max(int(span//step_seconds), 1) + 1) * u.s
+    return times, _sun_altitudes_at_times(site, times)
 
 
 def clip_windows_by_sun_altitude(

@@ -95,6 +95,8 @@ class SunAltitudeModelConfig(BaseModel):
     dawn: SunAltitudeCurveConfig
     dusk: SunAltitudeCurveConfig
 
+    bias_pedestal_adu: dict[str, float]
+
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 

@@ -457,3 +457,12 @@ Once a pair has a recent, valid measurement from the same twilight, use its meas
 ### fitting and checking the model
 
 Fit dawn and dusk seperately using Huntsman FITS DATE-OBS, EXPTIME and cam/filter identities. Use frames with measureable signal in the detectors linear range. A frame can still inform the fit if it missed Burr's target count window. Exclude saturated, near bias and periods affected by cloudy/unstable conditions. Report first frame count error, time to first accepted flat, accepted frames per pair, check dawn and dusk seperately, look for filters/cams whose residuas consistently worsen with altitude
+
+## to do
+reference_altitude_deg: choose reference alt near centre of usable data for that twilight direction
+
+valid_altitude_deg: use data values, lower and upper sun alts over which the fit has been validated.
+
+slope_log2_per_deg: use data values, one fitted slope per twilight direction, initially shared across camera/filter pairs
+
+reference_count_rate_adu_s: use data values, one fitted bias-subtracted ADU/s rate per camera/filter pair at that twilight reference alt. convert the fitted log2 intercept with 2** intercept.
