@@ -93,6 +93,7 @@ class ExposureRecord:
     median_counts: float
     saturation_percentage: float
     is_good: bool
+    measured_at: datetime | None = None
 
 
 @dataclass
@@ -739,8 +740,13 @@ class FlatFieldManager:
         """Measure a frame, update its sequence's exposure model, and keep it if good."""
         key = frame.key
         state = self.cameras.get(key, FlatSequenceState())
-        exposure_time = float(header.get("EXPTIME", 0) or self.current_exposure)
+        header_exposure = float(header.get("EXPTIME, 0") or 0)
+        exposure_time = header_exposure or self.current_exposure
         timestamp = _parse_date_obs(header.get("DATE-OBS"))
+        measured_at = None
+        if timestamp is not None and math.isfinite(header_exposure) and header_exposure > 0:
+            measured_at = timestamp + timedelta(seconds=header_exposure/2)
+
         if timestamp is None:
             logger.debug("No valid DATE-OBS in header, using current time")
             timestamp = datetime.now(ZoneInfo("UTC"))
@@ -1116,6 +1122,45 @@ class FlatFieldManager:
         _, source_key, record = max(seeds, key=lambda item: item[0])
         return source_key, record
 
+    def _sun_altitude_rate_correction(
+            self, key, FlatSequenceKey, now: datetime, curve, reference_rate: float, pedestal: float,
+    ) -> float:
+        from astropy.time import Time
+
+        oldest = now - timedelta(seconds=self.twilight_record_max_age)
+        dawn = self._is_dawn(now)
+        lower,upper = curve.valid_altitude_deg
+        records = sorted(self.cameras[key].exposures, key=lambda record: record.timestamp, reverse = True)
+        for record in records:
+            measured_at = record.measured_at
+            if measured_at is None or not oldest <= measured_at <= now:
+                continue
+            if self._is_dawn(measured_at) != dawn:
+                continue
+            if not math.isfinite(record.saturation_percentage) or record.saturation_percentage != 0:
+                continue
+
+            counts = record.median_counts
+            signal = counts - pedestal
+            if not math.isfinite(signal) or signal <= 0 or counts < self.seed_min_counts:
+                continue
+
+            altitude = float(
+                _sun_altitudes_at_times(self.run.config.site, Time(measured_at))
+            )
+            if not lower <= altitude <= upper:
+                continue
+
+            log2_observed_rate = math.log2(signal) - math.log2(record.exposure_time)
+            log2_model_rate = (
+                math.log2(reference_rate)
+                + curve.slope_log2_per_deg * (altitude - curve.reference_altitude_deg)
+            )
+            return float(np.clip(log2_observed_rate - log2_model_rate, -1.0, 1.0))
+
+        return 0.0
+
+
     def _sun_altitude_initial_exposure(
             self, key: FlatSequenceKey, now: datetime, sun_altitude_deg: float | None
     ) -> float | None:
@@ -1135,10 +1180,14 @@ class FlatFieldManager:
             )
 
         reference_rate = curve.reference_count_rate_adu_s[key.camera][key.filter]
+        log2_rate_correction = self._sun_altitude_rate_correction(
+                    key, now, curve, reference_rate, model.bias_pedestal_adu[key.camera]
+                )
         log2_exposure = (
             math.log2(target_signal)
             -math.log2(reference_rate)
             -curve.slope_log2_per_deg
+            -log2_rate_correction
             * (sun_altitude_deg - curve.reference_altitude_deg)
         )
         if log2_exposure >= math.log2(self.maximum_exposure):
@@ -1152,6 +1201,9 @@ class FlatFieldManager:
         if now is None:
             now = datetime.now(ZoneInfo("UTC"))
         state = self.cameras[key]
+        predicted = self._sun_altitude_initial_exposure(key, now, sun_altitude_deg)
+        if predicted is not None:
+            return predicted
         own_record = self._current_twilight_record(state, now)
 
         # once the pair has its own current-twilight measurement
@@ -1164,10 +1216,6 @@ class FlatFieldManager:
                 own_record.timestamp,
                 now=now,
             )
-
-        predicted = self._sun_altitude_initial_exposure(key, now, sun_altitude_deg)
-        if predicted is not None:
-            return predicted
         
         throughput = self._throughput(now)
 
